@@ -1,0 +1,372 @@
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: War Horn Webhook
+    receivers:
+      - uid: war-horn-webhook
+        type: webhook
+        disableResolveMessage: false
+        settings:
+          url: http://war-horn:8080/webhook
+          httpMethod: POST
+          maxAlerts: 0
+
+policies:
+  - orgId: 1
+    receiver: War Horn Webhook
+    group_by:
+      - alertname
+      - severity
+    group_wait: 10s
+    group_interval: 1m
+    repeat_interval: 1h
+
+groups:
+  - orgId: 1
+    name: CYRUS War Horn
+    folder: CYRUS
+    interval: 1m
+    rules:
+      - uid: cyrus-citadel-high-cpu
+        title: Citadel High CPU
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: sum(rate(container_cpu_usage_seconds_total{image=~".*cyrus-citadel.*",cpu="total"}[5m])) * 100
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [80]
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: [A]
+                  reducer:
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: classic_conditions
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: The Citadel is under heavy CPU pressure
+          description: Citadel CPU has exceeded 80 percent for five minutes. Inspect Horde Assault load and container limits.
+        labels:
+          severity: warning
+          warrior: The Watchtower
+          service: citadel-webmail
+        isPaused: false
+
+      - uid: cyrus-citadel-memory-pressure
+        title: Citadel Memory Pressure
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: sum(container_memory_working_set_bytes{image=~".*cyrus-citadel.*"}) / 1024 / 1024
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [400]
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: [A]
+                  reducer:
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: classic_conditions
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: The Citadel memory working set is above 400 MiB
+          description: The Citadel is approaching its 512 MiB container limit. Inspect logs, payload sizes, and active sessions.
+        labels:
+          severity: warning
+          warrior: The Watchtower
+          service: citadel-webmail
+        isPaused: false
+
+      - uid: cyrus-citadel-high-latency
+        title: Citadel High Latency (p95 > 500ms)
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: histogram_quantile(0.95, sum(rate(cyrus_http_request_duration_seconds_bucket[5m])) by (le))
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [0.5]
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: [A]
+                  reducer:
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: classic_conditions
+        noDataState: NoData
+        execErrState: Error
+        for: 2m
+        annotations:
+          summary: Citadel p95 latency is above 500 milliseconds
+          description: The War Horn detected sustained latency above the 500ms Iron SLO. Inspect slow PostgreSQL operations, trace outliers in Tempo, and Horde Assault load.
+        labels:
+          severity: critical
+          warrior: The Watchtower
+          service: citadel-webmail
+        isPaused: false
+
+      - uid: cyrus-citadel-5xx-spike
+        title: Citadel 5xx Spike
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: (sum(rate(cyrus_http_requests_total{status=~"5.."}[5m])) or vector(0)) / clamp_min(sum(rate(cyrus_http_requests_total[5m])), 0.001)
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [0.05]
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: [A]
+                  reducer:
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: classic_conditions
+        noDataState: NoData
+        execErrState: Error
+        for: 2m
+        annotations:
+          summary: Citadel 5xx error ratio is above 5 percent
+          description: The Citadel is returning server errors at an elevated rate. Inspect structured Loki logs, PostgreSQL health, and recent dispatches in Tempo.
+        labels:
+          severity: critical
+          warrior: The War Horn
+          service: citadel-webmail
+        isPaused: false
+
+      - uid: cyrus-iron-gate-failed
+        title: Iron Gate Breached
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: cyrus_security_gate_status{gate="iron"}
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [1]
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params: [A]
+                  reducer:
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: classic_conditions
+        noDataState: NoData
+        execErrState: Error
+        for: 1m
+        annotations:
+          summary: The Iron Gate blocked the pipeline
+          description: Gatekeeper found HIGH or CRITICAL findings and set the gate status to zero. Open the security reports and the War Room panels.
+        labels:
+          severity: critical
+          warrior: The Iron Gate
+          service: security-pipeline
+        isPaused: false
+
+      - uid: cyrus-critical-security-findings
+        title: Critical Security Findings Detected
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: sum(cyrus_security_findings{severity="CRITICAL"})
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [0]
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: [A]
+                  reducer:
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: classic_conditions
+        noDataState: NoData
+        execErrState: Error
+        for: 1m
+        annotations:
+          summary: CRITICAL findings are present in the realm
+          description: Spy Catcher, Forge Inspection, Supply Line Audit, or Mock Siege reported CRITICAL findings. Review the scanner report and rotate any exposed secret immediately.
+        labels:
+          severity: critical
+          warrior: The Iron Gate
+          service: security-pipeline
+        isPaused: false
+
+      - uid: cyrus-citadel-down
+        title: Citadel Target Down
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: up{job="citadel-webmail"}
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [1]
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params: [A]
+                  reducer:
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: classic_conditions
+        noDataState: NoData
+        execErrState: Error
+        for: 1m
+        annotations:
+          summary: Prometheus cannot reach the Citadel
+          description: The citadel-webmail scrape target is down. Inspect container health, PostgreSQL connectivity, and the Citadel logs in Loki.
+        labels:
+          severity: critical
+          warrior: The Watchtower
+          service: citadel-webmail
+        isPaused: false

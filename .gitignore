@@ -1,0 +1,14 @@
+.env
+node_modules/
+npm-debug.log*
+reports/*
+!reports/.gitkeep
+*.log
+*.bak
+.DS_Store
+.vscode/
+.idea/
+coverage/
+citadel-webmail/src/server.js.cyrus.bak
+__pycache__/
+*.pyc

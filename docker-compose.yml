@@ -1,0 +1,333 @@
+name: cyrus
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-hardening: &default-hardening
+  restart: unless-stopped
+  init: true
+  security_opt:
+    - no-new-privileges:true
+  logging: *default-logging
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cyrus-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cyrus}
+      POSTGRES_USER: ${POSTGRES_USER:-cyrus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - max_connections=100
+      - -c
+      - log_min_duration_statement=250
+    ports: []
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    shm_size: 128mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    mem_limit: 512m
+    mem_reservation: 128m
+    networks:
+      - cyrus-net
+    <<: *default-hardening
+
+  mailpit:
+    image: axllent/mailpit:v1.21.0
+    container_name: cyrus-mailpit
+    environment:
+      MP_MAX_MESSAGES: "500"
+      MP_DATABASE: /data/mailpit.db
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+      MP_UI_READ_TIMEOUT: 30s
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+    volumes:
+      - mailpit_data:/data
+    mem_limit: 256m
+    mem_reservation: 64m
+    networks:
+      - cyrus-net
+    <<: *default-hardening
+
+  citadel-webmail:
+    build:
+      context: ./citadel-webmail
+      dockerfile: Dockerfile
+    image: cyrus-citadel:1.0.0
+    container_name: cyrus-citadel-webmail
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-cyrus}
+      POSTGRES_USER: ${POSTGRES_USER:-cyrus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_TTL: 8h
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      PROMETHEUS_URL: http://prometheus:9090
+      PROMETHEUS_PUBLIC_URL: http://localhost:9090
+      GRAFANA_URL: http://localhost:3001
+      MAILPIT_URL: http://localhost:8025
+      OTEL_SERVICE_NAME: citadel-webmail
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+      CYRUS_ENVIRONMENT: production
+      LOG_LEVEL: info
+      CYRUS_DEMO_PASSWORD: ${CYRUS_DEMO_PASSWORD:-DefendTheRealm!}
+      CYRUS_SCOUT_PASSWORD: ${CYRUS_SCOUT_PASSWORD:-ScoutTheHorde!}
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+      tempo:
+        condition: service_started
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    pids_limit: 200
+    mem_limit: 512m
+    mem_reservation: 160m
+    networks:
+      - cyrus-net
+    <<: *default-hardening
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: cyrus-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+      - --web.enable-remote-write-receiver
+      - --web.console.libraries=/usr/share/prometheus/console_libraries
+      - --web.console.templates=/usr/share/prometheus/consoles
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./watchtower/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9090/-/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+    mem_limit: 768m
+    mem_reservation: 192m
+    networks:
+      - cyrus-net
+    <<: *default-hardening
+
+  pushgateway:
+    image: prom/pushgateway:v1.9.0
+    container_name: cyrus-pushgateway
+    command:
+      - --persistence.file=/data/pushgateway.data
+      - --persistence.interval=5m
+    ports:
+      - "9091:9091"
+    volumes:
+      - pushgateway_data:/data
+    mem_limit: 128m
+    mem_reservation: 32m
+    networks:
+      - cyrus-net
+    <<: *default-hardening
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.52.1
+    container_name: cyrus-cadvisor
+    privileged: true
+    devices:
+      - /dev/kmsg
+    command:
+      - --housekeeping_interval=15s
+      - --docker=
+      - --containerd=/run/containerd/containerd.sock
+      - --containerd-namespace=moby
+      - --docker_only=false
+      - --store_container_labels=true
+    volumes:
+      - /:/rootfs:ro
+      - /run/containerd/containerd.sock:/run/containerd/containerd.sock:ro
+      - /sys:/sys:ro
+      - /dev/disk/:/dev/disk:ro
+    mem_limit: 256m
+    mem_reservation: 64m
+    networks:
+      - cyrus-net
+    <<: *default-hardening
+
+  loki:
+    image: grafana/loki:3.1.0
+    container_name: cyrus-loki
+    command:
+      - -config.file=/etc/loki/loki-config.yml
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./watchtower/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki_data:/loki
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3100/ready || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+    mem_limit: 768m
+    mem_reservation: 192m
+    networks:
+      - cyrus-net
+    <<: *default-hardening
+
+  promtail:
+    image: grafana/promtail:3.1.0
+    container_name: cyrus-promtail
+    command:
+      - -config.file=/etc/promtail/config.yml
+    volumes:
+      - ./watchtower/promtail/promtail-config.yml:/etc/promtail/config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    mem_limit: 128m
+    mem_reservation: 32m
+    depends_on:
+      loki:
+        condition: service_started
+    networks:
+      - cyrus-net
+    <<: *default-hardening
+
+  tempo:
+    image: grafana/tempo:2.5.0
+    container_name: cyrus-tempo
+    command:
+      - -config.file=/etc/tempo/tempo.yml
+    ports:
+      - "3200:3200"
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ./watchtower/tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo_data:/var/tempo
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3200/ready || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+    mem_limit: 768m
+    mem_reservation: 192m
+    networks:
+      - cyrus-net
+    <<: *default-hardening
+
+  war-horn:
+    image: python:3.12-alpine
+    container_name: cyrus-war-horn
+    command: ["python", "-u", "/app/receiver.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      WAR_HORN_HOST: 0.0.0.0
+      WAR_HORN_PORT: "8080"
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - ./watchtower/war-horn/receiver.py:/app/receiver.py:ro
+    ports:
+      - "8090:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    mem_limit: 64m
+    mem_reservation: 16m
+    cap_drop:
+      - ALL
+    networks:
+      - cyrus-net
+    <<: *default-hardening
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: cyrus-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ALERTING_ENABLED: "true"
+      GF_UNIFIED_ALERTING_ENABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/cyrus-watchtower.json
+      GF_FEATURE_TOGGLES_ENABLE: traceqlEditor
+    ports:
+      - "3001:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./watchtower/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      prometheus:
+        condition: service_started
+      loki:
+        condition: service_started
+      tempo:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    mem_limit: 512m
+    mem_reservation: 160m
+    networks:
+      - cyrus-net
+    <<: *default-hardening
+
+volumes:
+  postgres_data:
+  mailpit_data:
+  prometheus_data:
+  pushgateway_data:
+  loki_data:
+  tempo_data:
+  grafana_data:
+
+networks:
+  cyrus-net:
+    name: cyrus-net
+    driver: bridge

@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="CYRUS The Citadel - fortified webmail and unified defense command">
+  <title>CYRUS | The Citadel</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="login-screen" class="login-screen">
+    <div class="login-aura" aria-hidden="true"></div>
+    <section class="login-panel" aria-labelledby="login-title">
+      <div class="crest" aria-hidden="true">
+        <div class="crest-ring"></div>
+        <span class="crest-mark">C</span>
+      </div>
+      <p class="eyebrow">The Defender of the Realm</p>
+      <h1 id="login-title">CYRUS</h1>
+      <p class="login-subtitle">Enter the Citadel. The Watchtower is watching.</p>
+
+      <form id="login-form" class="login-form" novalidate>
+        <label for="login-email">Warrior Email</label>
+        <input id="login-email" name="email" type="email" autocomplete="username"
+               placeholder="commander@cyrus.local" required>
+
+        <label for="login-password">Passphrase</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password"
+               placeholder="Your secret to the realm" required>
+
+        <button id="login-button" class="button button-primary" type="submit">
+          Raise the Gate
+        </button>
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+      </form>
+
+      <div class="demo-hint">
+        <span class="demo-label">Demo warrior</span>
+        <code>commander@cyrus.local</code>
+        <code>DefendTheRealm!</code>
+      </div>
+    </section>
+    <p class="login-footnote">The Citadel (Cyrus Mail) &middot; The Iron Gate &middot; The Watchtower</p>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-crest" aria-hidden="true">C</div>
+        <div>
+          <strong>CYRUS</strong>
+          <span>The Defender of the Realm</span>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Citadel navigation">
+        <button class="nav-item active" data-view="inbox" type="button">
+          <span class="nav-icon" aria-hidden="true">&#9670;</span>
+          <span>Inbox</span>
+          <span id="inbox-badge" class="badge">0</span>
+        </button>
+        <button class="nav-item" data-view="sent" type="button">
+          <span class="nav-icon" aria-hidden="true">&#10148;</span>
+          <span>Sent Dispatches</span>
+        </button>
+        <button class="nav-item" data-view="compose" type="button">
+          <span class="nav-icon" aria-hidden="true">&#9998;</span>
+          <span>Compose Dispatch</span>
+        </button>
+        <button class="nav-item" data-view="archives" type="button">
+          <span class="nav-icon" aria-hidden="true">&#9906;</span>
+          <span>Scout Archives</span>
+        </button>
+        <button class="nav-item" data-view="defense" type="button">
+          <span class="nav-icon" aria-hidden="true">&#9760;</span>
+          <span>Defense Status HUD</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-warriors">
+        <p class="sidebar-heading">Active Defenders</p>
+        <ul>
+          <li><span class="status-dot online"></span>Spy Catcher <small>Gitleaks</small></li>
+          <li><span class="status-dot online"></span>Forge Inspection <small>Semgrep</small></li>
+          <li><span class="status-dot online"></span>Supply Line Audit <small>Trivy</small></li>
+          <li><span class="status-dot online"></span>Mock Siege <small>OWASP ZAP</small></li>
+        </ul>
+      </div>
+
+      <div class="sidebar-footer">
+        <a id="watchtower-link" class="sidebar-link" href="http://localhost:3001" target="_blank" rel="noopener noreferrer">
+          Open The Watchtower &#8599;
+        </a>
+        <a id="mailpit-link" class="sidebar-link muted" href="http://localhost:8025" target="_blank" rel="noopener noreferrer">
+          Mailpit Relay &#8599;
+        </a>
+        <button id="logout-button" class="sidebar-link logout" type="button">Leave the Citadel</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">Cyrus Mail &middot; Fortified Communications</p>
+          <h1 id="view-title">Inbox</h1>
+          <p id="view-subtitle" class="view-subtitle">Dispatches from across the realm.</p>
+        </div>
+        <div class="topbar-right">
+          <div id="threat-pill" class="threat-pill threat-low">
+            <span class="pulse"></span>
+            <span id="threat-pill-text">Watchtower syncing</span>
+          </div>
+          <div class="user-chip">
+            <span id="user-initial">C</span>
+            <div>
+              <strong id="user-name">Commander</strong>
+              <small id="user-email">commander@cyrus.local</small>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <section id="view-inbox" class="view active" aria-labelledby="view-title">
+        <div class="toolbar">
+          <button id="refresh-inbox" class="button button-ghost" type="button">Refresh Watch</button>
+          <span class="toolbar-note">The Citadel sorts the newest dispatches first.</span>
+        </div>
+        <div id="inbox-list" class="dispatch-list" aria-live="polite"></div>
+      </section>
+
+      <section id="view-sent" class="view" aria-labelledby="view-title">
+        <div class="toolbar">
+          <button id="refresh-sent" class="button button-ghost" type="button">Refresh Watch</button>
+          <span class="toolbar-note">Dispatches carried by the Citadel relay.</span>
+        </div>
+        <div id="sent-list" class="dispatch-list" aria-live="polite"></div>
+      </section>
+
+      <section id="view-reader" class="view" aria-labelledby="reader-subject">
+        <div class="toolbar">
+          <button id="reader-back" class="button button-ghost" type="button">&#8592; Back to Archives</button>
+          <button id="reader-delete" class="button button-danger" type="button">Burn Dispatch</button>
+        </div>
+        <article class="reader-panel">
+          <header>
+            <p id="reader-folder" class="eyebrow">Inbox</p>
+            <h2 id="reader-subject">Dispatch</h2>
+            <div class="reader-meta">
+              <span id="reader-from"></span>
+              <span id="reader-date"></span>
+            </div>
+          </header>
+          <div id="reader-body" class="reader-body"></div>
+        </article>
+      </section>
+
+      <section id="view-compose" class="view" aria-labelledby="view-title">
+        <form id="compose-form" class="compose-panel">
+          <div class="compose-heading">
+            <div>
+              <p class="eyebrow">Courier of the Citadel</p>
+              <h2>Send a Dispatch</h2>
+            </div>
+            <span class="seal">Sealed by the Iron Gate</span>
+          </div>
+          <label for="compose-to">Recipient</label>
+          <input id="compose-to" name="to" type="email" placeholder="scout@cyrus.local" required>
+
+          <label for="compose-subject">Subject</label>
+          <input id="compose-subject" name="subject" type="text" maxlength="200"
+                 placeholder="Hold the eastern pass" required>
+
+          <label for="compose-body">Dispatch</label>
+          <textarea id="compose-body" name="body" rows="9" maxlength="20000"
+                    placeholder="Write your orders for the realm..." required></textarea>
+
+          <div class="compose-actions">
+            <button class="button button-primary" type="submit">Send Dispatch</button>
+            <button id="compose-clear" class="button button-ghost" type="button">Clear Scroll</button>
+          </div>
+          <p id="compose-status" class="form-status" role="status"></p>
+        </form>
+      </section>
+
+      <section id="view-archives" class="view" aria-labelledby="view-title">
+        <div class="archive-panel">
+          <div>
+            <p class="eyebrow">Scout Archives</p>
+            <h2>Search the Scrolls</h2>
+            <p>Query subjects and dispatch bodies across the Citadel archive.</p>
+          </div>
+          <form id="archive-form" class="archive-form">
+            <input id="archive-query" type="search" placeholder="Search for horde, gate, supply..." aria-label="Search the archives">
+            <button class="button button-primary" type="submit">Deploy Scouts</button>
+          </form>
+        </div>
+        <div id="archive-results" class="dispatch-list" aria-live="polite"></div>
+      </section>
+
+      <section id="view-defense" class="view" aria-labelledby="view-title">
+        <div class="defense-hero">
+          <div id="gate-card" class="gate-card">
+            <p class="eyebrow">The Iron Gate</p>
+            <h2 id="gate-state">AWAITING SCAN</h2>
+            <p id="gate-detail">The gatekeeper has not reported yet.</p>
+            <span id="gate-warrior" class="warrior-tag">Automated Blocking Policy</span>
+          </div>
+          <div class="defense-stat-grid">
+            <div class="defense-stat">
+              <span>Threat Level</span>
+              <strong id="threat-level">LOW</strong>
+            </div>
+            <div class="defense-stat">
+              <span>Security Score</span>
+              <strong id="security-score">--</strong>
+            </div>
+            <div class="defense-stat">
+              <span>High / Critical</span>
+              <strong id="high-critical">0</strong>
+            </div>
+            <div class="defense-stat">
+              <span>Firing Alerts</span>
+              <strong id="firing-alerts">0</strong>
+            </div>
+            <div class="defense-stat">
+              <span>P95 Latency</span>
+              <strong id="defense-latency">-- ms</strong>
+            </div>
+            <div class="defense-stat">
+              <span>Last Scan</span>
+              <strong id="last-scan">Awaiting</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="defense-grid">
+          <div class="panel">
+            <div class="panel-heading">
+              <h3>Severity Ledger</h3>
+              <span id="total-findings" class="panel-note">0 findings</span>
+            </div>
+            <div id="severity-bars" class="severity-bars"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-heading">
+              <h3>Warrior Recon</h3>
+              <span class="panel-note">Live from Prometheus</span>
+            </div>
+            <div class="scanner-grid">
+              <div class="scanner-card"><span>Spy Catcher</span><small>Gitleaks</small><strong id="scanner-gitleaks">0</strong></div>
+              <div class="scanner-card"><span>Forge Inspection</span><small>Semgrep</small><strong id="scanner-semgrep">0</strong></div>
+              <div class="scanner-card"><span>Supply Line Audit</span><small>Trivy</small><strong id="scanner-trivy">0</strong></div>
+              <div class="scanner-card"><span>Mock Siege</span><small>OWASP ZAP</small><strong id="scanner-zap">0</strong></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="defense-grid">
+          <div class="panel">
+            <div class="panel-heading">
+              <h3>The Watchtower</h3>
+              <span id="watchtower-health" class="panel-note">Unified command link</span>
+            </div>
+            <p class="panel-copy">
+              Security findings and live Citadel telemetry share one Prometheus, Loki, Tempo,
+              and Grafana backbone. The War Horn raises alerts from the same stage.
+            </p>
+            <div class="watchtower-links">
+              <a id="defense-grafana-link" class="button button-primary" href="http://localhost:3001" target="_blank" rel="noopener noreferrer">Open Grafana Watchtower</a>
+              <a id="defense-prometheus-link" class="button button-ghost" href="http://localhost:9090" target="_blank" rel="noopener noreferrer">Inspect Prometheus</a>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-heading">
+              <h3>War Horn</h3>
+              <span class="panel-note">Incident alerting</span>
+            </div>
+            <p id="war-horn-status" class="panel-copy">Listening for high CPU, latency above 500ms, and 5xx spikes.</p>
+            <ul class="alert-list" id="alert-list">
+              <li class="muted">No firing alerts reported.</li>
+            </ul>
+          </div>
+        </div>
+        <p id="defense-degraded" class="degraded-note" hidden>
+          The Watchtower link is degraded. Showing the last known state; verify Prometheus and Grafana.
+        </p>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

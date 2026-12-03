@@ -1,0 +1,185 @@
+rules:
+  - id: cyrus-sqli-tainted-query
+    languages: [javascript, typescript]
+    mode: taint
+    message: >-
+      Cephas: request data reaches a SQL query without parameterization. The
+      Citadel must bind parameters, never concatenate user input into SQL.
+    severity: ERROR
+    metadata:
+      category: security
+      cwe:
+        - "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+      owasp:
+        - A03:2021 - Injection
+      confidence: HIGH
+      impact: HIGH
+      warrior: Forge Inspection
+      technology:
+        - express
+        - postgres
+    pattern-sources:
+      - pattern: req.query.$FIELD
+      - pattern: req.body.$FIELD
+      - pattern: req.params.$FIELD
+      - pattern: req.headers.$FIELD
+    pattern-sinks:
+      - pattern: pool.query($SINK)
+      - pattern: $DB.query($SINK)
+      - pattern: $DB.query($SINK, ...)
+    pattern-sanitizers:
+      - pattern: $DB.query($SINK, $PARAMS)
+    paths:
+      exclude:
+        - "reports/**"
+        - "docs/**"
+        - "**/*.md"
+
+  - id: cyrus-sqli-string-concatenation
+    languages: [javascript, typescript]
+    message: >-
+      Forge Inspection detected a SQL query assembled from string
+      concatenation or template interpolation. Use parameterized queries.
+    severity: ERROR
+    metadata:
+      category: security
+      cwe:
+        - "CWE-89: SQL Injection"
+      owasp:
+        - A03:2021 - Injection
+      warrior: Forge Inspection
+    pattern-either:
+      - pattern: $DB.query("..." + $TAINT)
+      - pattern: $DB.query("..." + $TAINT + "...")
+      - pattern: $DB.query(`...${$TAINT}...`)
+      - patterns:
+          - pattern: $DB.query($SQL)
+          - pattern-inside: |
+              $SQL = "..." + $TAINT
+              ...
+      - patterns:
+          - pattern: $DB.query($SQL)
+          - pattern-inside: |
+              $SQL = "..." + $TAINT + "..."
+              ...
+      - patterns:
+          - pattern: $DB.query($SQL)
+          - pattern-inside: |
+              $SQL = `...${$TAINT}...`
+              ...
+      - patterns:
+          - pattern: $DB.query($SQL)
+          - pattern-inside: |
+              $SQL = $SQL + $TAINT
+              ...
+    paths:
+      exclude:
+        - "reports/**"
+        - "docs/**"
+        - "**/*.md"
+
+  - id: cyrus-reflected-xss
+    languages: [javascript, typescript]
+    mode: taint
+    message: >-
+      Spy Catcher detected request data flowing into an HTML response sink.
+      The Citadel must escape or serialize untrusted values before rendering.
+    severity: ERROR
+    metadata:
+      category: security
+      cwe:
+        - "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      owasp:
+        - A03:2021 - Injection
+      warrior: Forge Inspection
+    pattern-sources:
+      - pattern: req.query.$FIELD
+      - pattern: req.body.$FIELD
+      - pattern: req.params.$FIELD
+    pattern-sinks:
+      - pattern: res.send($SINK)
+      - pattern: res.end($SINK)
+      - pattern: $EL.innerHTML = $SINK
+      - pattern: document.write($SINK)
+      - pattern: $EL.insertAdjacentHTML($POSITION, $SINK)
+    pattern-sanitizers:
+      - pattern: escapeHtml($SINK)
+      - pattern: DOMPurify.sanitize($SINK)
+      - pattern: encodeURIComponent($SINK)
+    paths:
+      exclude:
+        - "reports/**"
+        - "docs/**"
+        - "**/*.md"
+
+  - id: cyrus-dangerous-eval
+    languages: [javascript, typescript]
+    message: >-
+      Forge Inspection found dynamic code execution. Remove eval and
+      Function constructors from the Citadel.
+    severity: ERROR
+    metadata:
+      category: security
+      cwe:
+        - "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"
+      owasp:
+        - A03:2021 - Injection
+      warrior: Forge Inspection
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: vm.runInNewContext(...)
+      - pattern: vm.runInThisContext(...)
+    paths:
+      exclude:
+        - "reports/**"
+        - "docs/**"
+        - "**/*.md"
+
+  - id: cyrus-dangerous-command-execution
+    languages: [javascript, typescript]
+    message: >-
+      Forge Inspection found shell command execution. Avoid child_process
+      execution in request paths, or strictly allowlist static arguments.
+    severity: ERROR
+    metadata:
+      category: security
+      cwe:
+        - "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+      owasp:
+        - A03:2021 - Injection
+      warrior: Forge Inspection
+    pattern-either:
+      - pattern: child_process.exec($CMD)
+      - pattern: child_process.execSync($CMD)
+      - pattern: child_process.spawn($CMD, ...)
+      - pattern: require('child_process').exec($CMD)
+    paths:
+      exclude:
+        - "reports/**"
+        - "docs/**"
+        - "**/*.md"
+
+  - id: cyrus-hardcoded-secret
+    languages: [generic]
+    message: >-
+      Spy Catcher found a likely hardcoded credential. Move secrets into the
+      environment or a secret manager and rotate the exposed value.
+    severity: ERROR
+    metadata:
+      category: security
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      owasp:
+        - A07:2021 - Identification and Authentication Failures
+      warrior: Spy Catcher
+    pattern-regex: '(?i)(password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token)\s*[:=]\s*["''][A-Za-z0-9_./+=-]{12,}["'']'
+    paths:
+      exclude:
+        - "reports/**"
+        - "docs/**"
+        - "**/*.md"
+        - ".env"
+        - ".env.example"
+        - "security/.gitleaks.toml"
+        - "package-lock.json"

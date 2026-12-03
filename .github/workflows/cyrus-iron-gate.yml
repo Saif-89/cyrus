@@ -1,0 +1,137 @@
+name: CYRUS Iron Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cyrus-iron-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  forge-inspection:
+    name: Forge Inspection and The Iron Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Summon the source
+        uses: actions/checkout@v4
+
+      - name: Prepare Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: citadel-webmail/package-lock.json
+
+      - name: Install Citadel dependencies
+        working-directory: citadel-webmail
+        run: npm ci --omit=dev
+
+      - name: Verify Citadel syntax
+        working-directory: citadel-webmail
+        run: |
+          node --check src/server.js
+          node --check src/db.js
+          node --check src/telemetry.js
+          node --check public/app.js
+
+      - name: Validate The Watchtower configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          python3 -m py_compile security/gatekeeper.py watchtower/war-horn/receiver.py
+
+      - name: Build The Citadel image
+        run: docker compose build citadel-webmail
+
+      - name: Create report keep
+        run: mkdir -p reports
+
+      - name: Forge Inspection (Semgrep SAST)
+        run: |
+          docker run --rm \
+            -v "${PWD}:/src" \
+            -w /src \
+            semgrep/semgrep:1.90.0 \
+            semgrep scan \
+            --config security/semgrep-rules.yml \
+            --json \
+            --output reports/semgrep.json \
+            --metrics=off \
+            --quiet \
+            --exclude reports \
+            --exclude .git \
+            .
+
+      - name: Spy Catcher (Gitleaks secret scanning)
+        run: |
+          docker run --rm \
+            -v "${PWD}:/repo" \
+            -w /repo \
+            zricethezav/gitleaks:v8.18.4 \
+            detect \
+            --source . \
+            --config security/.gitleaks.toml \
+            --report-format json \
+            --report-path reports/gitleaks.json \
+            --no-git \
+            --redact \
+            --exit-code 0
+
+      - name: Supply Line Audit (Trivy container image)
+        run: |
+          docker save cyrus-citadel:1.0.0 -o /tmp/citadel-image.tar
+          docker run --rm \
+            -v /tmp/citadel-image.tar:/image.tar:ro \
+            -v "${PWD}/reports:/reports" \
+            aquasec/trivy:0.55.0 \
+            image \
+            --input /image.tar \
+            --format json \
+            --output /reports/trivy-image.json \
+            --scanners vuln,secret \
+            --severity CRITICAL,HIGH,MEDIUM,LOW,UNKNOWN \
+            --ignore-unfixed \
+            --quiet
+
+      - name: Convene The Iron Gate
+        run: |
+          python3 security/gatekeeper.py \
+            --reports-dir reports \
+            --require semgrep,gitleaks,trivy \
+            --output reports/security-gate.json
+
+      - name: Preserve the battle reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cyrus-security-reports
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Show The Iron Gate verdict
+        if: always()
+        run: |
+          if [ -f reports/security-gate.json ]; then
+            python3 - <<'PY'
+          import json
+          with open("reports/security-gate.json", encoding="utf-8") as handle:
+              summary = json.load(handle)
+          print(f"Verdict: {summary['gate']}")
+          print(f"Score:   {summary['score']}/100")
+          print(f"Blocking findings: {summary['blocking_findings']}")
+          for error in summary.get("errors") or []:
+              print(f"ERROR: {error}")
+          PY
+          else
+            echo "No security summary was produced."
+          fi

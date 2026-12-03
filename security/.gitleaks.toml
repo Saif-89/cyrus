@@ -1,0 +1,45 @@
+title = "CYRUS Spy Catcher - Secret Scanning Policy"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "cyrus-jwt-secret"
+description = "CYRUS JWT signing secret"
+regex = '''(?i)jwt[_-]?secret\s*[:=]\s*['"]?[A-Za-z0-9+/=_-]{24,}'''
+keywords = ["jwt_secret", "jwt-secret", "jwtsecret"]
+tags = ["secret", "jwt", "cyrus"]
+
+[[rules]]
+id = "cyrus-database-url-with-password"
+description = "CYRUS PostgreSQL connection string containing a password"
+regex = '''postgres(?:ql)?://[^:\s]+:[^@\s]{8,}@[^/\s]+'''
+keywords = ["postgres://", "postgresql://"]
+tags = ["secret", "database", "cyrus"]
+
+[[rules]]
+id = "cyrus-generic-cyrus-token"
+description = "CYRUS API token or command token"
+regex = '''(?i)cyrus[_-]?(?:api[_-]?)?token\s*[:=]\s*['"]?[A-Za-z0-9+/=_-]{24,}'''
+keywords = ["cyrus_token", "cyrus-token", "cyrus_api_token"]
+tags = ["secret", "token", "cyrus"]
+
+[allowlist]
+description = "Allow generated reports, documentation placeholders, and local env files"
+paths = [
+  '''^\.env$''',
+  '''^\.env\.example$''',
+  '''^reports/.*''',
+  '''^docs/.*''',
+  '''^README\.md$''',
+  '''^package-lock\.json$''',
+  '''^security/\.gitleaks\.toml$''',
+]
+regexes = [
+  '''CHANGE_ME[A-Za-z0-9_!@#.-]*''',
+  '''DefendTheRealm!''',
+  '''ScoutTheHorde!''',
+  '''<your-[a-z-]+>''',
+  '''\$\{[A-Z0-9_]+\}''',
+]
+commits = []
