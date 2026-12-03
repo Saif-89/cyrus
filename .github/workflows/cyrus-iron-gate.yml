@@ -133,9 +133,8 @@ jobs:
       - name: Mock Siege (OWASP ZAP DAST baseline)
         run: |
           set +e
+          chmod a+rwx reports
           docker run --rm \
-            --user "$(id -u):$(id -g)" \
-            -e HOME=/tmp \
             --network cyrus-net \
             -v "${PWD}/reports:/zap/wrk:rw" \
             ghcr.io/zaproxy/zaproxy:stable \
