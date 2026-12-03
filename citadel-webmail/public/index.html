@@ -5,16 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="CYRUS The Citadel - fortified webmail and unified defense command">
   <title>CYRUS | The Citadel</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" type="image/png" href="/cyrus-logo.png">
+  <link rel="stylesheet" href="/style.css?v=4">
 </head>
 <body>
   <div id="login-screen" class="login-screen">
     <div class="login-aura" aria-hidden="true"></div>
     <section class="login-panel" aria-labelledby="login-title">
-      <div class="crest" aria-hidden="true">
-        <div class="crest-ring"></div>
-        <span class="crest-mark">C</span>
-      </div>
+      <img class="login-logo" src="/cyrus-logo.png" alt="">
       <p class="eyebrow">The Defender of the Realm</p>
       <h1 id="login-title">CYRUS</h1>
       <p class="login-subtitle">Enter the Citadel. The Watchtower is watching.</p>
@@ -38,6 +36,7 @@
         <span class="demo-label">Demo warrior</span>
         <code>commander@cyrus.local</code>
         <code>DefendTheRealm!</code>
+        <p>Security Center access is limited to <strong>commandersec@cyrus.local</strong>. Use the password stored in <code>CYRUS_SECURITY_ADMIN_PASSWORD</code> in your local <code>.env</code>.</p>
       </div>
     </section>
     <p class="login-footnote">The Citadel (Cyrus Mail) &middot; The Iron Gate &middot; The Watchtower</p>
@@ -46,7 +45,7 @@
   <div id="app" class="app" hidden>
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-crest" aria-hidden="true">C</div>
+        <img class="brand-crest" src="/cyrus-logo.png" alt="">
         <div>
           <strong>CYRUS</strong>
           <span>The Defender of the Realm</span>
@@ -71,7 +70,11 @@
           <span class="nav-icon" aria-hidden="true">&#9906;</span>
           <span>Scout Archives</span>
         </button>
-        <button class="nav-item" data-view="defense" type="button">
+        <button class="nav-item admin-only" data-view="security" type="button" hidden>
+          <span class="nav-icon" aria-hidden="true">&#9881;</span>
+          <span>Security Center</span>
+        </button>
+        <button class="nav-item admin-only" data-view="defense" type="button" hidden>
           <span class="nav-icon" aria-hidden="true">&#9760;</span>
           <span>Defense Status HUD</span>
         </button>
@@ -88,8 +91,8 @@
       </div>
 
       <div class="sidebar-footer">
-        <a id="watchtower-link" class="sidebar-link" href="http://localhost:3001" target="_blank" rel="noopener noreferrer">
-          Open The Watchtower &#8599;
+        <a id="watchtower-link" class="sidebar-link admin-only" href="http://localhost:3001" target="_blank" rel="noopener noreferrer" hidden>
+          Logs, Metrics &amp; Traces &#8599;
         </a>
         <a id="mailpit-link" class="sidebar-link muted" href="http://localhost:8025" target="_blank" rel="noopener noreferrer">
           Mailpit Relay &#8599;
@@ -106,7 +109,7 @@
           <p id="view-subtitle" class="view-subtitle">Dispatches from across the realm.</p>
         </div>
         <div class="topbar-right">
-          <div id="threat-pill" class="threat-pill threat-low">
+          <div id="threat-pill" class="threat-pill threat-low admin-only" hidden>
             <span class="pulse"></span>
             <span id="threat-pill-text">Watchtower syncing</span>
           </div>
@@ -216,11 +219,11 @@
             </div>
             <div class="defense-stat">
               <span>High / Critical</span>
-              <strong id="high-critical">0</strong>
+              <strong id="high-critical">--</strong>
             </div>
             <div class="defense-stat">
               <span>Firing Alerts</span>
-              <strong id="firing-alerts">0</strong>
+              <strong id="firing-alerts">--</strong>
             </div>
             <div class="defense-stat">
               <span>P95 Latency</span>
@@ -237,9 +240,11 @@
           <div class="panel">
             <div class="panel-heading">
               <h3>Severity Ledger</h3>
-              <span id="total-findings" class="panel-note">0 findings</span>
+              <span id="total-findings" class="panel-note">No completed scan</span>
             </div>
-            <div id="severity-bars" class="severity-bars"></div>
+            <div id="severity-bars" class="severity-bars">
+              <p class="severity-placeholder">Run the PowerShell security pipeline to report scan results here.</p>
+            </div>
           </div>
 
           <div class="panel">
@@ -248,10 +253,10 @@
               <span class="panel-note">Live from Prometheus</span>
             </div>
             <div class="scanner-grid">
-              <div class="scanner-card"><span>Spy Catcher</span><small>Gitleaks</small><strong id="scanner-gitleaks">0</strong></div>
-              <div class="scanner-card"><span>Forge Inspection</span><small>Semgrep</small><strong id="scanner-semgrep">0</strong></div>
-              <div class="scanner-card"><span>Supply Line Audit</span><small>Trivy</small><strong id="scanner-trivy">0</strong></div>
-              <div class="scanner-card"><span>Mock Siege</span><small>OWASP ZAP</small><strong id="scanner-zap">0</strong></div>
+              <div class="scanner-card"><span>Spy Catcher</span><small>Gitleaks &middot; <span id="scanner-gitleaks-status">Not run</span></small><strong id="scanner-gitleaks">--</strong></div>
+              <div class="scanner-card"><span>Forge Inspection</span><small>Semgrep &middot; <span id="scanner-semgrep-status">Not run</span></small><strong id="scanner-semgrep">--</strong></div>
+              <div class="scanner-card"><span>Supply Line Audit</span><small>Trivy &middot; <span id="scanner-trivy-status">Not run</span></small><strong id="scanner-trivy">--</strong></div>
+              <div class="scanner-card"><span>Mock Siege</span><small>OWASP ZAP &middot; <span id="scanner-zap-status">Not run</span></small><strong id="scanner-zap">--</strong></div>
             </div>
           </div>
         </div>
@@ -267,7 +272,7 @@
               and Grafana backbone. The War Horn raises alerts from the same stage.
             </p>
             <div class="watchtower-links">
-              <a id="defense-grafana-link" class="button button-primary" href="http://localhost:3001" target="_blank" rel="noopener noreferrer">Open Grafana Watchtower</a>
+              <a id="defense-grafana-link" class="button button-primary" href="http://localhost:3001" target="_blank" rel="noopener noreferrer">Open Logs, Metrics &amp; Traces</a>
               <a id="defense-prometheus-link" class="button button-ghost" href="http://localhost:9090" target="_blank" rel="noopener noreferrer">Inspect Prometheus</a>
             </div>
           </div>
@@ -277,9 +282,9 @@
               <h3>War Horn</h3>
               <span class="panel-note">Incident alerting</span>
             </div>
-            <p id="war-horn-status" class="panel-copy">Listening for high CPU, latency above 500ms, and 5xx spikes.</p>
+            <p id="war-horn-status" class="panel-copy">Waiting for the first Grafana alert notification.</p>
             <ul class="alert-list" id="alert-list">
-              <li class="muted">No firing alerts reported.</li>
+              <li class="muted">Firing state not reported yet.</li>
             </ul>
           </div>
         </div>
@@ -287,10 +292,91 @@
           The Watchtower link is degraded. Showing the last known state; verify Prometheus and Grafana.
         </p>
       </section>
+
+      <section id="view-security" class="view" aria-labelledby="view-title">
+        <div class="security-center-hero">
+          <div>
+            <p class="eyebrow">Restricted · Security Administrators</p>
+            <h2>Security Operations Center</h2>
+            <p>Run source and application scans, review normalized findings, and track incidents from the War Horn.</p>
+          </div>
+          <a class="button button-primary" href="http://localhost:3001" target="_blank" rel="noopener noreferrer" id="security-grafana-link">
+            Open Grafana Watchtower
+          </a>
+        </div>
+
+        <div class="security-center-grid">
+          <div class="panel scan-launch-panel">
+            <div class="panel-heading">
+              <h3>Launch Security Scans</h3>
+              <span class="panel-note">Source mounted read-only</span>
+            </div>
+            <div class="scan-options">
+              <label><input type="checkbox" name="scan-type" value="sast" checked><span><strong>SAST</strong><small>Semgrep · source code and custom rules</small></span></label>
+              <label><input type="checkbox" name="scan-type" value="sca" checked><span><strong>SCA</strong><small>Trivy · dependency, secret, and misconfiguration checks</small></span></label>
+              <label><input type="checkbox" name="scan-type" value="secrets" checked><span><strong>Secret scanning</strong><small>Gitleaks · exposed credential patterns</small></span></label>
+              <label><input type="checkbox" name="scan-type" value="dast" checked><span><strong>DAST</strong><small>OWASP ZAP · unauthenticated passive baseline</small></span></label>
+            </div>
+            <button id="run-security-scan" class="button button-primary" type="button">Run selected scans</button>
+            <p id="security-scan-status" class="panel-copy" role="status">No security scan has run from this console yet.</p>
+            <p class="panel-copy">A release allow verdict requires all four reports; partial scans still show findings but remain blocked as incomplete.</p>
+          </div>
+
+          <div class="panel policy-panel">
+            <div class="panel-heading">
+              <h3>Policy-as-Code</h3>
+              <span id="opa-decision" class="policy-decision">Awaiting evaluation</span>
+            </div>
+            <p id="opa-test-status" class="panel-copy">OPA policy tests have not run for this scan yet.</p>
+            <p id="opa-summary" class="panel-copy">Open Policy Agent evaluates the normalized scan report using executable Rego rules before the release gate allows or blocks it.</p>
+            <ul id="opa-reasons" class="incident-list"><li class="muted">HIGH or CRITICAL findings and incomplete required scans are blocked.</li></ul>
+            <a class="sidebar-link" href="https://www.openpolicyagent.org/docs" target="_blank" rel="noopener noreferrer">Open Policy Agent documentation &#8599;</a>
+          </div>
+        </div>
+
+        <div class="security-center-grid">
+          <div class="panel findings-panel">
+            <div class="panel-heading">
+              <h3>Latest Scan Findings</h3>
+              <span id="security-findings-count" class="panel-note">No report</span>
+            </div>
+            <div id="security-scanner-status" class="scanner-status-list"></div>
+            <div id="security-report-downloads" class="security-report-downloads" aria-label="Download full scanner reports">
+              <p class="muted">Run a scan to make PDF reports available.</p>
+            </div>
+            <div class="table-scroll">
+              <table class="security-table">
+                <thead><tr><th>Severity</th><th>Scanner</th><th>Finding</th><th>Location</th></tr></thead>
+                <tbody id="security-findings"><tr><td colspan="4" class="muted">Run a scan to populate findings.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel incidents-panel">
+            <div class="panel-heading">
+              <h3>Incident Feed</h3>
+              <span class="panel-note">Scan findings + War Horn events</span>
+            </div>
+            <ol id="security-incidents" class="incident-list"><li class="muted">No incidents reported.</li></ol>
+          </div>
+        </div>
+
+        <div class="panel dast-scope-panel">
+          <div class="panel-heading"><h3>What the DAST scan checks</h3><span class="panel-note">OWASP ZAP baseline</span></div>
+          <p class="panel-copy">
+            ZAP spiders links reachable from the test webmail and runs passive rules against the resulting
+            unauthenticated HTTP traffic (currently the public login page and links reachable from it).
+            It reports observable risks such as missing or weak security headers, cookie flags, exposed
+            server details, and suspicious responses. This scan does not log in, test authenticated mail
+            actions, perform active exploitation or destructive attacks, or prove that the application is
+            free of vulnerabilities. Use it only against this local test stack.
+          </p>
+        </div>
+      </section>
     </main>
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-  <script src="/app.js" defer></script>
+  <script src="/app.js?v=4" defer></script>
 </body>
 </html>

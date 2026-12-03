@@ -3,6 +3,7 @@
 const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
+const PDFDocument = require('pdfkit');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
@@ -34,10 +35,36 @@ const PORT = Number(process.env.PORT || 3000);
 const JWT_SECRET = process.env.JWT_SECRET;
 const JWT_TTL = process.env.JWT_TTL || '8h';
 const PROMETHEUS_URL = process.env.PROMETHEUS_URL || 'http://prometheus:9090';
+const WAR_HORN_URL = process.env.WAR_HORN_URL || 'http://war-horn:8080';
+const WAR_HORN_STATUS_TOKEN = process.env.WAR_HORN_STATUS_TOKEN || '';
+const SCAN_CENTER_URL = process.env.SCAN_CENTER_URL || 'http://scan-center:8081';
+const SCAN_API_TOKEN = process.env.CYRUS_SCAN_API_TOKEN || '';
 const GRAFANA_URL = process.env.GRAFANA_URL || 'http://localhost:3001';
 const MAILPIT_URL = process.env.MAILPIT_URL || 'http://localhost:8025';
 const SMTP_HOST = process.env.SMTP_HOST || 'mailpit';
 const SMTP_PORT = Number(process.env.SMTP_PORT || 1025);
+const SECURITY_REPORTS = {
+  sast: {
+    title: 'Semgrep · Static Application Security Testing',
+    key: 'semgrep',
+    filename: 'cyrus-sast-report.pdf',
+  },
+  secrets: {
+    title: 'Gitleaks · Secret Scanning',
+    key: 'gitleaks',
+    filename: 'cyrus-secrets-report.pdf',
+  },
+  sca: {
+    title: 'Trivy · Software Composition Analysis',
+    key: 'trivy',
+    filename: 'cyrus-sca-report.pdf',
+  },
+  dast: {
+    title: 'OWASP ZAP · Dynamic Application Security Testing',
+    key: 'zap',
+    filename: 'cyrus-dast-report.pdf',
+  },
+};
 
 if (!JWT_SECRET || JWT_SECRET.length < 16) {
   throw new Error('JWT_SECRET must be set and at least 16 characters long');
@@ -173,6 +200,7 @@ app.use(express.json({ limit: '256kb' }));
 app.use((req, res, next) => {
   if (req.path === '/metrics' || req.path === '/health') return next();
 
+  const requestId = crypto.randomUUID();
   const span = tracer.startSpan(
     `citadel ${req.method} ${req.path}`,
     {
@@ -181,13 +209,14 @@ app.use((req, res, next) => {
         'http.method': req.method,
         'http.target': req.path,
         'http.user_agent': req.headers['user-agent'] || 'unknown',
-        'cyrus.request_id': crypto.randomUUID(),
+        'cyrus.request_id': requestId,
       },
     },
     context.active()
   );
 
   res.locals.span = span;
+  res.locals.requestId = requestId;
   res.locals.traceId = span.spanContext().traceId;
   res.locals.spanId = span.spanContext().spanId;
 
@@ -215,6 +244,13 @@ app.use(pinoHttp({
     ignore: (req) => req.url === '/metrics' || req.url === '/health',
   },
   customProps: (req, res) => ({
+    event_type: 'http_request',
+    http_method: req.method,
+    http_route: req.route
+      ? `${req.baseUrl || ''}${req.route.path}`
+      : req.path,
+    http_status_code: res.statusCode,
+    request_id: res.locals.requestId,
     trace_id: res.locals.traceId,
     span_id: res.locals.spanId,
     warrior: 'The Citadel (Cyrus Mail)',
@@ -285,6 +321,7 @@ function requireAuth(req, res, next) {
       id: Number(payload.sub),
       email: payload.email,
       name: payload.name,
+      role: payload.role || 'user',
     };
     if (req.res?.locals?.span) {
       req.res.locals.span.setAttribute('cyrus.user', payload.email);
@@ -293,6 +330,154 @@ function requireAuth(req, res, next) {
   } catch (error) {
     return res.status(401).json({ error: 'The warrior token has fallen.' });
   }
+}
+
+function requireSecurityAdmin(req, res, next) {
+  pool.query('SELECT role FROM users WHERE id = $1 LIMIT 1', [req.user.id])
+    .then(({ rows }) => {
+      if (rows[0]?.role !== 'security_admin') {
+        return res.status(403).json({ error: 'Security administrator access is required.' });
+      }
+      req.user.role = rows[0].role;
+      return next();
+    })
+    .catch(next);
+}
+
+async function scannerCenterRequest(
+  pathname,
+  options = {},
+  timeoutMs = Number(process.env.SCAN_CENTER_TIMEOUT_MS || 10000),
+) {
+  if (!SCAN_API_TOKEN) {
+    const error = new Error('The scanner service token is not configured.');
+    error.statusCode = 503;
+    throw error;
+  }
+  let response;
+  try {
+    response = await fetch(new URL(pathname, SCAN_CENTER_URL), {
+      ...options,
+      headers: {
+        ...(options.headers || {}),
+        'X-Cyrus-Scan-Token': SCAN_API_TOKEN,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (cause) {
+    const error = new Error(`The isolated scanner service is unavailable: ${cause.message}`);
+    error.statusCode = 503;
+    throw error;
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch (cause) {
+    const error = new Error('The isolated scanner service returned an invalid response.');
+    error.statusCode = 502;
+    throw error;
+  }
+  if (!response.ok) {
+    const error = new Error(payload?.error || `The scanner service returned HTTP ${response.status}.`);
+    error.statusCode = response.status;
+    throw error;
+  }
+  return payload;
+}
+
+function createScannerReportPdf(payload, reportType) {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({
+      size: 'A4',
+      margins: { top: 48, right: 48, bottom: 52, left: 48 },
+      bufferPages: true,
+      info: {
+        Title: `CYRUS ${reportType.title} Report`,
+        Author: 'CYRUS Security Center',
+        Subject: 'Full scanner output',
+      },
+    });
+    const chunks = [];
+    doc.on('data', (chunk) => chunks.push(chunk));
+    doc.on('error', reject);
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+
+    try {
+      const { scan, summary, report } = payload;
+      const logoPath = path.join(__dirname, '..', 'public', 'cyrus-logo.png');
+      doc.image(logoPath, 48, 38, { fit: [72, 72] });
+      doc.fillColor('#8a6725').font('Helvetica-Bold').fontSize(10)
+        .text('CYRUS SECURITY CENTER', 135, 44);
+      doc.fillColor('#182330').fontSize(17).text('Full Scanner Report', 135, 61);
+      doc.fillColor('#566273').font('Helvetica').fontSize(9)
+        .text(reportType.title, 135, 86, { width: 410 });
+
+      doc.y = 126;
+      const metadata = [
+        ['Scan ID', scan.id],
+        ['Scan status', scan.status],
+        ['Started', scan.started_at],
+        ['Completed', scan.finished_at],
+        ['Report generated', summary.generated_at],
+        ['Iron Gate', summary.gate],
+        ['OPA decision', summary.opa?.decision],
+        ['OPA policy tests', summary.opa?.tests
+          ? `${summary.opa.tests.passed}/${summary.opa.tests.total} ${summary.opa.tests.status}`
+          : 'Not reported'],
+        ['Severity totals', Object.entries(summary.scanner_counts || {})
+          .map(([severity, count]) => `${severity}: ${count}`).join(' · ') || 'None'],
+      ];
+      for (const [label, value] of metadata) {
+        doc.fillColor('#243447').font('Helvetica-Bold').fontSize(9)
+          .text(`${label}: `, { continued: true });
+        doc.fillColor('#34465a').font('Helvetica').text(String(value || 'Not reported'));
+      }
+
+      doc.moveDown(1);
+      doc.fillColor('#182330').font('Helvetica-Bold').fontSize(12)
+        .text('Complete scanner output');
+      doc.moveDown(0.5);
+      doc.fillColor('#17212c').font('Courier').fontSize(7)
+        .text(JSON.stringify(report, null, 2), {
+          width: doc.page.width - doc.page.margins.left - doc.page.margins.right,
+          lineGap: 1,
+        });
+
+      const pages = doc.bufferedPageRange();
+      for (let page = pages.start; page < pages.start + pages.count; page += 1) {
+        doc.switchToPage(page);
+        doc.fillColor('#718096').font('Helvetica').fontSize(7)
+          .text(`CYRUS Security Center · Page ${page + 1} of ${pages.count}`, 48,
+            doc.page.height - 34, {
+              width: doc.page.width - 96,
+              align: 'right',
+            });
+      }
+      doc.end();
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
+function securityReportDownload(scanner) {
+  const reportType = SECURITY_REPORTS[scanner];
+  return asyncHandler(async (req, res) => {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.jobId)) {
+      return res.status(400).json({ error: 'Invalid scan identifier.' });
+    }
+    const result = await scannerCenterRequest(
+      `/scans/${encodeURIComponent(req.params.jobId)}/reports/${scanner}`,
+      {},
+      Number(process.env.SCAN_CENTER_REPORT_TIMEOUT_MS || 60000),
+    );
+    const pdf = await createScannerReportPdf(result, reportType);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${reportType.filename}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(pdf);
+  });
 }
 
 // CYRUS_SEARCH_IMPL_START
@@ -337,6 +522,27 @@ async function safePrometheusQuery(expression) {
   } catch (error) {
     logger.warn({ err: error, query: expression }, 'Prometheus query failed');
     return { ok: false, result: [] };
+  }
+}
+
+async function safeWarHornAlerts() {
+  try {
+    const response = await fetch(new URL('/alerts', WAR_HORN_URL), {
+      headers: { 'X-Cyrus-War-Horn-Token': WAR_HORN_STATUS_TOKEN },
+      signal: AbortSignal.timeout(Number(process.env.WAR_HORN_TIMEOUT_MS || 2500)),
+    });
+    if (!response.ok) {
+      throw new Error(`War Horn returned HTTP ${response.status}`);
+    }
+    const payload = await response.json();
+    if (payload.status !== 'ok' || typeof payload.known !== 'boolean'
+        || !Array.isArray(payload.alerts) || !Array.isArray(payload.events)) {
+      throw new Error('War Horn returned an invalid alert state');
+    }
+    return { ok: true, known: payload.known, alerts: payload.alerts, events: payload.events };
+  } catch (error) {
+    logger.warn({ err: error }, 'War Horn alert state query failed');
+    return { ok: false, known: false, alerts: [] };
   }
 }
 
@@ -386,7 +592,7 @@ app.post('/api/auth/login', loginRateLimit, asyncHandler(async (req, res) => {
 
   markSpan(req, 'login', user.email);
   const token = jwt.sign(
-    { sub: String(user.id), email: user.email, name: user.name },
+    { sub: String(user.id), email: user.email, name: user.name, role: user.role },
     JWT_SECRET,
     { expiresIn: JWT_TTL, issuer: 'cyrus-citadel' }
   );
@@ -394,13 +600,20 @@ app.post('/api/auth/login', loginRateLimit, asyncHandler(async (req, res) => {
   logger.info({ email: user.email, warrior: 'The Citadel (Cyrus Mail)' }, 'Warrior entered the Citadel');
   return res.json({
     token,
-    user: { id: user.id, email: user.email, name: user.name },
+    user: { id: user.id, email: user.email, name: user.name, role: user.role },
   });
 }));
 
 app.get('/api/auth/me', requireAuth, asyncHandler(async (req, res) => {
+  const user = await withDbTimer('identity_lookup', findUserByEmail)(req.user.email);
+  if (!user) {
+    return res.status(401).json({ error: 'This warrior account no longer exists.' });
+  }
+  req.user.role = user.role || 'user';
   markSpan(req, 'identity');
-  res.json({ user: req.user });
+  return res.json({
+    user: { id: user.id, email: user.email, name: user.name, role: req.user.role },
+  });
 }));
 
 app.get('/api/stats', requireAuth, asyncHandler(async (req, res) => {
@@ -447,6 +660,82 @@ app.get('/api/emails/:id', requireAuth, asyncHandler(async (req, res) => {
 
   markSpan(req, 'read_dispatch');
   return res.json({ email });
+}));
+
+app.post('/api/security/scans', requireAuth, requireSecurityAdmin, asyncHandler(async (req, res) => {
+  const allowedScanners = new Set(['sast', 'sca', 'secrets', 'dast']);
+  const scanners = req.body?.scanners;
+  if (!Array.isArray(scanners) || scanners.length === 0
+      || scanners.some((scanner) => typeof scanner !== 'string' || !allowedScanners.has(scanner))) {
+    return res.status(400).json({ error: 'Select one or more valid security scanners.' });
+  }
+  const result = await scannerCenterRequest('/scans', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scanners: [...new Set(scanners)] }),
+  });
+  return res.status(202).json(result);
+}));
+
+app.get('/api/security/scans/latest', requireAuth, requireSecurityAdmin, asyncHandler(async (req, res) => {
+  const result = await scannerCenterRequest('/scans/latest');
+  res.json(result);
+}));
+
+app.get('/api/security/scans/:jobId', requireAuth, requireSecurityAdmin, asyncHandler(async (req, res) => {
+  if (!/^[0-9a-f-]{36}$/i.test(req.params.jobId)) {
+    return res.status(400).json({ error: 'Invalid scan identifier.' });
+  }
+  const result = await scannerCenterRequest(`/scans/${encodeURIComponent(req.params.jobId)}`);
+  res.json(result);
+}));
+
+app.get('/api/security/scans/:jobId/reports/sast', requireAuth, requireSecurityAdmin, securityReportDownload('sast'));
+app.get('/api/security/scans/:jobId/reports/dast', requireAuth, requireSecurityAdmin, securityReportDownload('dast'));
+app.get('/api/security/scans/:jobId/reports/secrets', requireAuth, requireSecurityAdmin, securityReportDownload('secrets'));
+app.get('/api/security/scans/:jobId/reports/sca', requireAuth, requireSecurityAdmin, securityReportDownload('sca'));
+
+app.get('/api/security/incidents', requireAuth, requireSecurityAdmin, asyncHandler(async (req, res) => {
+  const [scanState, warHorn] = await Promise.all([
+    scannerCenterRequest('/scans/latest'),
+    safeWarHornAlerts(),
+  ]);
+  const job = scanState.job || null;
+  const summary = job?.summary;
+  const incidents = [];
+
+  for (const [index, alert] of (warHorn.events || []).entries()) {
+    incidents.push({
+      id: `war-horn-${index}-${alert.name || 'alert'}`,
+      source: 'War Horn',
+      severity: String(alert.severity || 'unknown').toUpperCase(),
+      title: alert.name || 'Grafana alert',
+      detail: alert.summary || 'Active Grafana alert.',
+      location: 'Live monitoring',
+      occurredAt: alert.received_at || alert.active_since || null,
+      status: String(alert.status || 'firing').toUpperCase(),
+    });
+  }
+  for (const [index, finding] of (summary?.details || []).entries()) {
+    incidents.push({
+      id: `scan-${job.id}-${index}`,
+      source: String(finding.scanner || 'scanner').toUpperCase(),
+      severity: String(finding.severity || 'unknown').toUpperCase(),
+      title: finding.title || 'Security finding',
+      detail: finding.rule || finding.message || 'Review the scanner report.',
+      location: finding.file || finding.url || finding.target || 'No location provided',
+      occurredAt: summary.generated_at || job.finished_at,
+      status: 'OPEN',
+    });
+  }
+  const severityOrder = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, UNKNOWN: 4 };
+  incidents.sort((left, right) => (severityOrder[left.severity] ?? 4) - (severityOrder[right.severity] ?? 4));
+  res.json({
+    incidents: incidents.slice(0, 100),
+    scanStatus: job?.status || 'not_run',
+    alertStateKnown: warHorn.known,
+    alertStateAvailable: warHorn.ok,
+  });
 }));
 
 app.post('/api/emails', requireAuth, asyncHandler(async (req, res) => {
@@ -501,17 +790,19 @@ app.delete('/api/emails/:id', requireAuth, asyncHandler(async (req, res) => {
   return res.status(204).end();
 }));
 
-app.get('/api/defense/status', requireAuth, asyncHandler(async (req, res) => {
-  const [gate, findings, score, lastRun, firingAlerts, latency] = await Promise.all([
+app.get('/api/defense/status', requireAuth, requireSecurityAdmin, asyncHandler(async (req, res) => {
+  const [gate, findings, score, lastRun, scannerStatusMetrics, warHorn, latency] = await Promise.all([
     safePrometheusQuery('cyrus_security_gate_status{gate="iron"}'),
     safePrometheusQuery('sum by (scanner, severity) (cyrus_security_findings)'),
     safePrometheusQuery('cyrus_security_score'),
     safePrometheusQuery('cyrus_security_last_run_timestamp_seconds'),
-    safePrometheusQuery('ALERTS{alertstate="firing"}'),
+    safePrometheusQuery('cyrus_security_scanner_status'),
+    safeWarHornAlerts(),
     safePrometheusQuery('histogram_quantile(0.95, sum(rate(cyrus_http_request_duration_seconds_bucket[5m])) by (le))'),
   ]);
 
-  const degraded = [gate, findings, score, lastRun, firingAlerts, latency].some((item) => !item.ok);
+  const degraded = [gate, findings, score, lastRun, scannerStatusMetrics, latency].some((item) => !item.ok)
+    || !warHorn.ok;
 
   const gateValue = numericValue(gate.result);
   let gateState = 'AWAITING SCAN';
@@ -520,6 +811,7 @@ app.get('/api/defense/status', requireAuth, asyncHandler(async (req, res) => {
 
   const severity = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, UNKNOWN: 0 };
   const scanners = {};
+  const scannerStatus = {};
   let totalFindings = 0;
 
   for (const row of findings.result) {
@@ -532,21 +824,28 @@ app.get('/api/defense/status', requireAuth, asyncHandler(async (req, res) => {
     scanners[scanner] = (scanners[scanner] || 0) + count;
   }
 
-  const highAndCritical = severity.HIGH + severity.CRITICAL;
-  let threatLevel = 'LOW';
+  for (const row of scannerStatusMetrics.result) {
+    const scanner = row.metric?.scanner;
+    if (!scanner) continue;
+    scannerStatus[scanner] = Number(row.value?.[1]) === 1;
+  }
+
+  const lastScanEpoch = numericValue(lastRun.result);
+  const scanReported = lastScanEpoch !== null;
+  const highAndCritical = scanReported ? severity.HIGH + severity.CRITICAL : null;
+  let threatLevel = scanReported ? 'LOW' : 'UNKNOWN';
   if (gateValue === 0 || highAndCritical > 10) threatLevel = 'SEVERE';
   else if (highAndCritical > 3) threatLevel = 'HIGH';
   else if (highAndCritical > 0) threatLevel = 'ELEVATED';
 
   const rawScore = numericValue(score.result);
   const securityScore = rawScore === null ? null : Math.max(0, Math.min(100, Math.round(rawScore)));
-  const lastScanEpoch = numericValue(lastRun.result);
   const latencyP95 = numericValue(latency.result);
-  const alerts = [...new Set(firingAlerts.result.map((row) => {
-    const name = row.metric?.alertname || 'War Horn alert';
-    const level = row.metric?.severity ? ` (${String(row.metric.severity).toUpperCase()})` : '';
-    return `${name}${level}`;
-  }))];
+  const alerts = warHorn.alerts.map((alert) => {
+    const level = alert.severity ? ` (${String(alert.severity).toUpperCase()})` : '';
+    return `${alert.name || 'War Horn alert'}${level}`;
+  });
+  const firingAlerts = warHorn.known ? alerts.length : null;
 
   markSpan(req, 'defense_status');
   res.json({
@@ -558,12 +857,16 @@ app.get('/api/defense/status', requireAuth, asyncHandler(async (req, res) => {
     gateValue,
     threatLevel,
     securityScore,
-    totalFindings,
+    totalFindings: scanReported ? totalFindings : null,
     highAndCritical,
-    severity,
+    severity: scanReported ? severity : null,
     scanners,
-    lastScan: lastScanEpoch ? new Date(lastScanEpoch * 1000).toISOString() : null,
-    firingAlerts: alerts.length,
+    scannerStatus,
+    scannerStatusAvailable: scannerStatusMetrics.ok,
+    lastScan: scanReported ? new Date(lastScanEpoch * 1000).toISOString() : null,
+    alertStateKnown: warHorn.known,
+    alertStateAvailable: warHorn.ok,
+    firingAlerts,
     alerts,
     latencyP95Ms: latencyP95 === null ? null : Math.round(latencyP95 * 1000),
     links: {
@@ -583,16 +886,27 @@ const publicDir = path.join(__dirname, '..', 'public');
 app.use(express.static(publicDir, {
   etag: true,
   maxAge: process.env.NODE_ENV === 'production' ? '1h' : 0,
+  setHeaders: (res, filePath) => {
+    if (path.basename(filePath) === 'index.html') {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  },
 }));
 
 app.get('/{*splat}', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(publicDir, 'index.html'));
 });
 
 app.use((err, req, res, next) => {
   logger.error({ err, path: req.path }, 'Unhandled Citadel error');
   if (res.headersSent) return next(err);
-  return res.status(500).json({ error: 'The Citadel sustained an internal wound.' });
+  const status = Number.isInteger(err.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+    ? err.statusCode
+    : 500;
+  return res.status(status).json({
+    error: status === 500 ? 'The Citadel sustained an internal wound.' : err.message,
+  });
 });
 
 let server;

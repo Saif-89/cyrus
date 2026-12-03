@@ -47,10 +47,17 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config --quiet
-          python3 -m py_compile security/gatekeeper.py watchtower/war-horn/receiver.py
+          python3 -m py_compile security/gatekeeper.py watchtower/war-horn/receiver.py watchtower/scan-center/service.py
 
-      - name: Build The Citadel image
-        run: docker compose build citadel-webmail
+      - name: Test Policy-as-Code (OPA/Rego)
+        run: |
+          docker run --rm \
+            -v "${PWD}/security/policies:/policies:ro" \
+            openpolicyagent/opa:1.0.0 \
+            test /policies -v
+
+      - name: Build Citadel and isolated scanner images
+        run: docker compose build citadel-webmail scan-center
 
       - name: Create report keep
         run: mkdir -p reports
@@ -102,12 +109,102 @@ jobs:
             --ignore-unfixed \
             --quiet
 
+      - name: Raise a test Citadel for DAST
+        run: |
+          sed -i "s/CHANGE_ME_SECURITY_ADMIN_PASSWORD/$(python3 -c 'import secrets; print(secrets.token_hex(24))')/" .env
+          sed -i "s/CHANGE_ME_SCAN_API_TOKEN/$(python3 -c 'import secrets; print(secrets.token_hex(32))')/" .env
+          sed -i "s/CHANGE_ME_WAR_HORN_STATUS_TOKEN/$(python3 -c 'import secrets; print(secrets.token_hex(32))')/" .env
+          docker compose up -d postgres mailpit tempo citadel-webmail
+          ready=0
+          for attempt in $(seq 1 90); do
+            if curl --fail --silent http://127.0.0.1:3000/health >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker compose ps
+            docker compose logs --tail=100 citadel-webmail postgres
+            echo "Citadel did not become ready for the ZAP scan."
+            exit 1
+          fi
+
+      - name: Mock Siege (OWASP ZAP DAST baseline)
+        run: |
+          set +e
+          docker run --rm \
+            --network cyrus-net \
+            -v "${PWD}/reports:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py \
+            -t http://citadel-webmail:3000 \
+            -J zap.json \
+            -r zap-report.html \
+            -w zap-report.md \
+            -I
+          zap_rc=$?
+          set -e
+          if [ ! -s reports/zap.json ]; then
+            echo "ZAP did not produce reports/zap.json (exit ${zap_rc})."
+            exit 1
+          fi
+          if [ "$zap_rc" -ne 0 ]; then
+            echo "ZAP exited ${zap_rc}; The Iron Gate will evaluate the report."
+          fi
+
       - name: Convene The Iron Gate
         run: |
           python3 security/gatekeeper.py \
             --reports-dir reports \
-            --require semgrep,gitleaks,trivy \
-            --output reports/security-gate.json
+            --require semgrep,gitleaks,trivy,zap \
+            --output reports/security-gate.json \
+            --defer-gate
+
+      - name: Evaluate the OPA release policy
+        run: |
+          decision="$(docker run --rm \
+            -v "${PWD}:/src:ro" \
+            -w /src \
+            openpolicyagent/opa:1.0.0 \
+            eval --format raw \
+            --input reports/security-gate.json \
+            --data security/policies/cyrus.rego \
+            data.cyrus.iron_gate.allow)"
+          echo "OPA decision: ${decision}"
+          printf '{"decision":"%s","policy":"security/policies/cyrus.rego"}\n' "$decision" > reports/opa-result.json
+          python3 - "$decision" <<'PY'
+          import json
+          import sys
+          from datetime import datetime, timezone
+
+          decision = "allow" if sys.argv[1] == "true" else "deny"
+          path = "reports/security-gate.json"
+          with open(path, encoding="utf-8") as handle:
+              summary = json.load(handle)
+          summary["opa"] = {
+              "engine": "Open Policy Agent",
+              "policy": "security/policies/cyrus.rego",
+              "decision": decision,
+              "evaluated_at": datetime.now(timezone.utc).isoformat(),
+          }
+          summary["gate"] = "FORTRESS SECURE" if decision == "allow" else "GATE BREACHED"
+          summary["gate_ok"] = decision == "allow"
+          with open(path, "w", encoding="utf-8") as handle:
+              json.dump(summary, handle, indent=2)
+              handle.write("\n")
+          PY
+          if [ "$decision" != "true" ]; then
+            docker run --rm \
+              -v "${PWD}:/src:ro" \
+              -w /src \
+              openpolicyagent/opa:1.0.0 \
+              eval --format pretty \
+              --input reports/security-gate.json \
+              --data security/policies/cyrus.rego \
+              data.cyrus.iron_gate.deny
+            exit 1
+          fi
 
       - name: Preserve the battle reports
         if: always()

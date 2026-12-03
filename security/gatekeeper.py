@@ -445,6 +445,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--job", default="cyrus-security-gate", help="Pushgateway job name")
     parser.add_argument("--output", default=None, help="Path for the consolidated JSON summary")
     parser.add_argument("--require-push", action="store_true", help="Fail when metrics cannot be pushed")
+    parser.add_argument(
+        "--defer-gate",
+        action="store_true",
+        help="Write reports and metrics without enforcing the gate; evaluate with OPA afterward",
+    )
     parser.add_argument("--timeout", type=float, default=5.0, help="Pushgateway timeout in seconds")
     return parser.parse_args(argv)
 
@@ -607,6 +612,9 @@ def main(argv: list[str]) -> int:
 
     if push_failed and args.require_push:
         return 2
+    if args.defer_gate:
+        print("Policy decision deferred to Open Policy Agent.")
+        return 0
     if not findings_ok:
         return 1
     if not pipeline_ok:

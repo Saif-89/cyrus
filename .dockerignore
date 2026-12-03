@@ -1,0 +1,11 @@
+.env
+.env.*
+.git
+.gitignore
+reports
+**/node_modules
+**/__pycache__
+**/*.pyc
+*.log
+.vscode
+.idea

@@ -46,8 +46,11 @@ const schema = `
     email TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
+
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user';
 
   CREATE TABLE IF NOT EXISTS emails (
     id BIGSERIAL PRIMARY KEY,
@@ -123,11 +126,43 @@ async function initDb() {
   await waitForDatabase();
   await pool.query(schema);
   await seedDatabase();
+  await seedSecurityAdmin();
+}
+
+async function seedSecurityAdmin() {
+  const email = String(process.env.CYRUS_SECURITY_ADMIN_EMAIL || '').trim().toLowerCase();
+  const password = process.env.CYRUS_SECURITY_ADMIN_PASSWORD || '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('CYRUS_SECURITY_ADMIN_EMAIL must be a valid email address');
+  }
+  if (password.length < 20 || password.startsWith('CHANGE_ME')) {
+    throw new Error('CYRUS_SECURITY_ADMIN_PASSWORD must be set to a unique secret of at least 20 characters');
+  }
+
+  const existing = await pool.query(
+    'SELECT id FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1',
+    [email]
+  );
+  if (existing.rows.length > 0) {
+    await pool.query(
+      "UPDATE users SET role = 'security_admin' WHERE id = $1",
+      [existing.rows[0].id]
+    );
+    return;
+  }
+
+  const passwordHash = await bcrypt.hash(password, 12);
+  await pool.query(
+    `INSERT INTO users (email, name, password_hash, role)
+     VALUES ($1, 'Security Administrator', $2, 'security_admin')
+     ON CONFLICT (email) DO UPDATE SET role = 'security_admin'`,
+    [email, passwordHash]
+  );
 }
 
 async function findUserByEmail(email) {
   const { rows } = await pool.query(
-    'SELECT id, email, name, password_hash FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1',
+    'SELECT id, email, name, password_hash, role FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1',
     [email]
   );
   return rows[0] || null;

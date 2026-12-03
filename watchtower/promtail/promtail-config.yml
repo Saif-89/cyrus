@@ -44,3 +44,32 @@ scrape_configs:
     pipeline_stages:
       - static_labels:
           realm: cyrus
+      - match:
+          selector: '{service="citadel-webmail"}'
+          stages:
+            - json:
+                expressions:
+                  event_time: time
+                  pino_level: level
+            - template:
+                source: pino_level
+                template: '{{ if eq .Value "10" }}trace{{ else if eq .Value "20" }}debug{{ else if eq .Value "30" }}info{{ else if eq .Value "40" }}warn{{ else if eq .Value "50" }}error{{ else if eq .Value "60" }}fatal{{ else }}unknown{{ end }}'
+            - labels:
+                severity: pino_level
+            - timestamp:
+                source: event_time
+                format: RFC3339Nano
+                action_on_failure: skip
+      - match:
+          selector: '{service="war-horn"}'
+          stages:
+            - json:
+                expressions:
+                  event_time: received_at
+                  severity: level
+            - labels:
+                severity:
+            - timestamp:
+                source: event_time
+                format: RFC3339Nano
+                action_on_failure: skip
