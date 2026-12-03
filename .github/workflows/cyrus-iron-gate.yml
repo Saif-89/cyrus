@@ -134,6 +134,8 @@ jobs:
         run: |
           set +e
           docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
             --network cyrus-net \
             -v "${PWD}/reports:/zap/wrk:rw" \
             ghcr.io/zaproxy/zaproxy:stable \
